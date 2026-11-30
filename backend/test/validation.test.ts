@@ -11,6 +11,7 @@ import {
   isBusinessScale,
   MAX_PAGE_SIZE,
   escapeLikePattern,
+  parseBooleanParam,
 } from '../src/lib/validation.js';
 
 test('parseSortOrder accepts asc/desc case-insensitively', () => {
@@ -77,4 +78,17 @@ test('escapeLikePattern makes LIKE wildcards literal', () => {
   assert.equal(escapeLikePattern('100%'), '100\\%');
   assert.equal(escapeLikePattern('car_repair'), 'car\\_repair');
   assert.equal(escapeLikePattern('a\\b'), 'a\\\\b');
+});
+
+test('parseBooleanParam distinguishes absent, valid and invalid flags', () => {
+  assert.equal(parseBooleanParam(undefined), undefined);
+  assert.equal(parseBooleanParam('true'), true);
+  assert.equal(parseBooleanParam(' YES '), true);
+  assert.equal(parseBooleanParam('1'), true);
+  assert.equal(parseBooleanParam('false'), false);
+  assert.equal(parseBooleanParam('No'), false);
+  assert.equal(parseBooleanParam('0'), false);
+  assert.equal(parseBooleanParam(''), null);
+  assert.equal(parseBooleanParam('maybe'), null);
+  assert.equal(parseBooleanParam(['true']), null);
 });

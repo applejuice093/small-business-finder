@@ -107,3 +107,17 @@ export function isBusinessScale(value: unknown): value is BusinessScale {
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
+
+/**
+ * Parses a boolean query-string flag. Accepts true/false, 1/0 and yes/no
+ * (case-insensitive). Returns undefined when the parameter is absent and
+ * null when it is present but not a recognisable boolean.
+ */
+export function parseBooleanParam(value: unknown): boolean | null | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (['true', '1', 'yes'].includes(normalized)) return true;
+  if (['false', '0', 'no'].includes(normalized)) return false;
+  return null;
+}

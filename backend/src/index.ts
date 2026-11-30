@@ -14,6 +14,7 @@ import {
   isContactStatus,
   isUuid,
   escapeLikePattern,
+  parseBooleanParam,
 } from './lib/validation.js';
 import { parsePort } from './lib/env.js';
 
@@ -72,9 +73,15 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     const whereClauses: string[] = [];
     const queryParams: any[] = [];
 
-    // Filter by has_website
-    if (has_website !== undefined) {
-      queryParams.push(has_website === 'true');
+    // Filter by has_website. Anything that is not a recognisable boolean is
+    // rejected; previously e.g. ?has_website=yes silently meant "false".
+    const hasWebsite = parseBooleanParam(has_website);
+    if (hasWebsite === null) {
+      res.status(400).json({ error: 'has_website must be true or false' });
+      return;
+    }
+    if (hasWebsite !== undefined) {
+      queryParams.push(hasWebsite);
       whereClauses.push(`has_website = $${queryParams.length}`);
     }
 
