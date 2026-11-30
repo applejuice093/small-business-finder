@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 import { db } from './config/database.js';
 import { OsmConnector } from './scraper/connectors/osm.js';
 import { processOutreachQueue } from './outreach/worker.js';
-import { calculateOpportunityScore } from './lib/scoring.js';
+import { saveScrapedLead } from './scraper/persist.js';
 import {
   parseSortOrder,
   parsePagination,
@@ -402,77 +402,7 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
 
     let savedCount = 0;
     for (const lead of scrapedLeads) {
-      // Deduplicate: check if this business from OSM has already been scraped
-      const existingSource = await db.query(
-        'SELECT business_id FROM business_sources WHERE source_name = $1 AND source_ref_id = $2',
-        ['osm', lead.sourceRefId]
-      );
-
-      if (existingSource.rows.length > 0) {
-        // Already exists, skip insertion to prevent duplicates
-        continue;
-      }
-
-      // 1. Calculate Opportunity Score (see src/lib/scoring.ts for the weighting)
-      const oppScore = calculateOpportunityScore(lead);
-
-      // 2. Insert or update in database (deduplicating using sourceRefId)
-      // Since schema.sql has UNIQUE (business_id, source_name, source_ref_id) in business_sources,
-      // we check for existing sources. If duplicate of is configured, we link it.
-      
-      // Basic insert logic:
-      const bizInsert = await db.query(`
-        INSERT INTO businesses (name, category, address, city, location, has_website, website_url, scale, review_count, review_rating, opportunity_score)
-        VALUES ($1, $2, $3, $4, point($5, $6), $7, $8, $9, $10, $11, $12)
-        RETURNING id
-      `, [
-        lead.name,
-        lead.category,
-        lead.address,
-        lead.city ?? null,
-        lead.longitude, // location Point (x=lng, y=lat)
-        lead.latitude,
-        lead.hasWebsite,
-        lead.websiteUrl,
-        lead.scale,
-        lead.reviewCount,
-        lead.rating,
-        oppScore
-      ]);
-
-      const businessId = bizInsert.rows[0].id;
-
-      // Log source metadata
-      await db.query(`
-        INSERT INTO business_sources (business_id, source_name, source_ref_id, raw_payload)
-        VALUES ($1, $2, $3, $4)
-      `, [businessId, connector.sourceName, lead.sourceRefId, JSON.stringify(lead.rawPayload)]);
-
-      // Insert primary phone contact if present
-      if (lead.phone) {
-        try {
-          await db.query(`
-            INSERT INTO contacts (business_id, contact_type, value, is_primary)
-            VALUES ($1, 'phone', $2, true)
-          `, [businessId, lead.phone]);
-        } catch (contactError) {
-          // Ignore unique contact value violation if duplicate
-        }
-      }
-      
-      // Insert primary email contact if present
-      if (lead.email) {
-        try {
-          await db.query(`
-            INSERT INTO contacts (business_id, contact_type, value, is_primary)
-            VALUES ($1, 'email', $2, true)
-          `, [businessId, lead.email]);
-        } catch (contactError) {
-          // Ignore unique contact value violation if duplicate
-        }
-      }
-
-      savedCount++;
+      if (await saveScrapedLead(connector.sourceName, lead)) savedCount++;
     }
 
     res.json({ success: true, message: `Scrape finished. Saved ${savedCount} leads.` });
