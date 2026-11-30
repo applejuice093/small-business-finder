@@ -120,6 +120,21 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     const refLng = parseLongitude(ref_lng);
     const hasRefPoint = refLat !== null && refLng !== null;
 
+    // radius_meters only makes sense around a valid reference point; reject
+    // junk instead of silently returning unfiltered results.
+    let radiusMeters: number | null = null;
+    if (radius_meters !== undefined && radius_meters !== '') {
+      radiusMeters = parseFiniteNumber(radius_meters);
+      if (radiusMeters === null || radiusMeters <= 0) {
+        res.status(400).json({ error: 'radius_meters must be a positive number' });
+        return;
+      }
+      if (!hasRefPoint) {
+        res.status(400).json({ error: 'radius_meters requires valid ref_lat and ref_lng' });
+        return;
+      }
+    }
+
     // Calculate distance if coordinates provided (PostgreSQL POINT type distance operator <->).
     // refLat/refLng are validated finite numbers, so interpolating them is safe.
     if (hasRefPoint) {
@@ -130,8 +145,7 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
 
       queryParts[0] += `, ${distanceCalc} AS distance_km`;
 
-      const radiusMeters = parseFiniteNumber(radius_meters);
-      if (radiusMeters !== null && radiusMeters > 0) {
+      if (radiusMeters !== null) {
         whereClauses.push(`${distanceCalc} <= ${radiusMeters / 1000.0}`);
       }
     }
