@@ -98,3 +98,12 @@ export type BusinessScale = (typeof BUSINESS_SCALES)[number];
 export function isBusinessScale(value: unknown): value is BusinessScale {
   return typeof value === 'string' && (BUSINESS_SCALES as readonly string[]).includes(value);
 }
+
+/**
+ * Escapes the LIKE/ILIKE wildcards `%` and `_` (and the escape character
+ * itself) so user input is matched literally. Use with PostgreSQL's default
+ * escape character, the backslash.
+ */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}

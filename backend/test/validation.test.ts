@@ -10,6 +10,7 @@ import {
   isContactStatus,
   isBusinessScale,
   MAX_PAGE_SIZE,
+  escapeLikePattern,
 } from '../src/lib/validation.js';
 
 test('parseSortOrder accepts asc/desc case-insensitively', () => {
@@ -69,4 +70,11 @@ test('enum guards mirror schema.sql', () => {
   assert.equal(isContactStatus('spam'), false);
   assert.equal(isBusinessScale('medium'), true);
   assert.equal(isBusinessScale('huge'), false);
+});
+
+test('escapeLikePattern makes LIKE wildcards literal', () => {
+  assert.equal(escapeLikePattern('bakery'), 'bakery');
+  assert.equal(escapeLikePattern('100%'), '100\\%');
+  assert.equal(escapeLikePattern('car_repair'), 'car\\_repair');
+  assert.equal(escapeLikePattern('a\\b'), 'a\\\\b');
 });

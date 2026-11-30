@@ -13,6 +13,7 @@ import {
   isBusinessScale,
   isContactStatus,
   isUuid,
+  escapeLikePattern,
 } from './lib/validation.js';
 import { parsePort } from './lib/env.js';
 
@@ -100,9 +101,10 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
       whereClauses.push(`contact_status = $${queryParams.length}`);
     }
 
-    // Filter by category (fuzzy search)
-    if (category) {
-      queryParams.push(`%${category}%`);
+    // Filter by category (substring match). Wildcards in the input are
+    // escaped so "?category=%" does not match everything.
+    if (typeof category === 'string' && category.trim() !== '') {
+      queryParams.push(`%${escapeLikePattern(category.trim())}%`);
       whereClauses.push(`category ILIKE $${queryParams.length}`);
     }
 
