@@ -4,6 +4,9 @@ import { extractContactEmail, isCrawlableUrl, normalizeWebsiteUrl } from '../ema
 /** Max time to wait for a business homepage when crawling for an email. */
 const CRAWL_TIMEOUT_MS = 2000;
 
+/** Only the first part of a homepage is scanned; contact details live in headers/footers of normal-sized pages. */
+const MAX_CRAWL_BYTES = 512 * 1024;
+
 /** Public Overpass instance; override with OVERPASS_API_URL to use another mirror. */
 const DEFAULT_OVERPASS_URL = 'https://overpass.private.coffee/api/interpreter';
 
@@ -18,6 +21,30 @@ export function extractCoordinates(rawItem: any): { lat: number; lon: number } |
   if (typeof lat !== 'number' || typeof lon !== 'number') return null;
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
   return { lat, lon };
+}
+
+/**
+ * Reads at most `maxBytes` of a response body as text, cancelling the rest of
+ * the download so a huge or endless page cannot exhaust server memory.
+ */
+async function readLimited(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = '';
+  try {
+    while (received < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  // The last chunk may overshoot the limit; trim it (approximately, by chars).
+  return text.length > maxBytes ? text.slice(0, maxBytes) : text;
 }
 
 export class OsmConnector extends BaseConnector {
@@ -116,7 +143,11 @@ export class OsmConnector extends BaseConnector {
         }
       });
       if (!webRes.ok) return null;
-      return extractContactEmail(await webRes.text());
+      // Skip PDFs, images and other downloads that cannot contain a mailto link.
+      const contentType = webRes.headers.get('content-type') ?? '';
+      if (contentType && !/text\/html|application\/xhtml/i.test(contentType)) return null;
+      const html = await readLimited(webRes, MAX_CRAWL_BYTES);
+      return extractContactEmail(html);
     } catch {
       return null;
     } finally {
