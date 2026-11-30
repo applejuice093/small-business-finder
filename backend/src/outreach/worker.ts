@@ -146,7 +146,10 @@ export async function processOutreachQueue(): Promise<void> {
         b.city AS business_city
       FROM outreach_enrollments e
       JOIN businesses b ON e.business_id = b.id
-      WHERE e.completed_at IS NULL AND e.is_paused = false
+      WHERE e.completed_at IS NULL
+        AND e.is_paused = false
+        -- Compliance: never message a business that has unsubscribed.
+        AND b.contact_status <> 'unsubscribed'
     `);
 
     const enrollments = enrollmentsQuery.rows;
@@ -210,18 +213,19 @@ export async function processOutreachQueue(): Promise<void> {
         : undefined;
       const renderedBody = renderTemplate(step.body, enrollment);
 
-      // 5. Fetch recipient contact details
+      // 5. Fetch recipient contact details. Contacts flagged opted_out must
+      // never be messaged again (CAN-SPAM / CASL), so they are excluded here.
       const contactType = step.channel === 'email' ? 'email' : 'phone';
       const contactQuery = await db.query(`
         SELECT value FROM contacts
-        WHERE business_id = $1 AND contact_type = $2
+        WHERE business_id = $1 AND contact_type = $2 AND opted_out IS NOT TRUE
         ORDER BY is_primary DESC LIMIT 1
       `, [enrollment.business_id, contactType]);
 
       const contactValue = contactQuery.rows[0]?.value;
 
       if (!contactValue) {
-        const errorMsg = `No primary ${contactType} contact found for business "${enrollment.business_name}"`;
+        const errorMsg = `No ${contactType} contact (that has not opted out) found for business "${enrollment.business_name}"`;
         console.warn(`[Outreach Worker] ${errorMsg}`);
         
         // Log a failed message in the database
