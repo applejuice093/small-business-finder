@@ -217,12 +217,13 @@ export async function processOutreachQueue(): Promise<void> {
       // never be messaged again (CAN-SPAM / CASL), so they are excluded here.
       const contactType = step.channel === 'email' ? 'email' : 'phone';
       const contactQuery = await db.query(`
-        SELECT value FROM contacts
+        SELECT id, value FROM contacts
         WHERE business_id = $1 AND contact_type = $2 AND opted_out IS NOT TRUE
         ORDER BY is_primary DESC LIMIT 1
       `, [enrollment.business_id, contactType]);
 
-      const contactValue = contactQuery.rows[0]?.value;
+      const contactId: string | undefined = contactQuery.rows[0]?.id;
+      const contactValue: string | undefined = contactQuery.rows[0]?.value;
 
       if (!contactValue) {
         const errorMsg = `No ${contactType} contact (that has not opted out) found for business "${enrollment.business_name}"`;
@@ -258,12 +259,13 @@ export async function processOutreachQueue(): Promise<void> {
       // 7. Log message delivery in the database
       const messageIdQuery = await db.query(`
         INSERT INTO outreach_messages (
-          enrollment_id, business_id, channel, template_id, rendered_body, status, provider_msg_id, error_detail, sent_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+          enrollment_id, business_id, contact_id, channel, template_id, rendered_body, status, provider_msg_id, error_detail, sent_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
         RETURNING id
       `, [
         enrollment.enrollment_id,
         enrollment.business_id,
+        contactId ?? null,
         step.channel,
         step.template_id,
         renderedBody,
