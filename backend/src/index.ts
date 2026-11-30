@@ -14,11 +14,12 @@ import {
   isContactStatus,
   isUuid,
 } from './lib/validation.js';
+import { parsePort } from './lib/env.js';
 
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = parsePort(process.env.PORT, 3001);
 
 const DEFAULT_SCRAPE_RADIUS_METERS = 5000;
 const MAX_SCRAPE_RADIUS_METERS = 50000;

@@ -2,6 +2,7 @@ import { db } from '../config/database.js';
 import nodemailer from 'nodemailer';
 import twilio from 'twilio';
 import { renderTemplate } from './templates.js';
+import { parsePort } from '../lib/env.js';
 
 interface SequenceStep {
   id: string;
@@ -19,7 +20,7 @@ async function getTransporter(): Promise<nodemailer.Transporter> {
   if (cachedTransporter) return cachedTransporter;
 
   const host = process.env.SMTP_HOST;
-  const port = parseInt(process.env.SMTP_PORT || '587');
+  const port = parsePort(process.env.SMTP_PORT, 587);
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
 
