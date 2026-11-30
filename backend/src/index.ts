@@ -41,6 +41,20 @@ app.use((req, res, next) => {
 app.use(express.json());
 
 /**
+ * GET /api/v1/health
+ * Liveness/readiness probe: reports whether the API can reach PostgreSQL.
+ */
+app.get('/api/v1/health', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    await db.query('SELECT 1');
+    res.json({ status: 'ok', database: 'up' });
+  } catch (error) {
+    console.error('Health check failed:', error);
+    res.status(503).json({ status: 'error', database: 'down' });
+  }
+});
+
+/**
  * GET /api/v1/leads
  * Retrieves leads with filters, sorting, and dynamic Opportunity Score calculation.
  */
