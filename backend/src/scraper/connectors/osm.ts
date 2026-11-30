@@ -7,6 +7,19 @@ const CRAWL_TIMEOUT_MS = 2000;
 /** Public Overpass instance; override with OVERPASS_API_URL to use another mirror. */
 const DEFAULT_OVERPASS_URL = 'https://overpass.private.coffee/api/interpreter';
 
+/**
+ * Returns the coordinates of an Overpass element: nodes carry lat/lon
+ * directly, ways and relations (with `out center`) carry center.lat/lon.
+ * Returns null when no finite coordinates are present.
+ */
+export function extractCoordinates(rawItem: any): { lat: number; lon: number } | null {
+  const lat = rawItem?.lat ?? rawItem?.center?.lat;
+  const lon = rawItem?.lon ?? rawItem?.center?.lon;
+  if (typeof lat !== 'number' || typeof lon !== 'number') return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  return { lat, lon };
+}
+
 export class OsmConnector extends BaseConnector {
   constructor() {
     super('osm');
@@ -53,8 +66,11 @@ export class OsmConnector extends BaseConnector {
       const elements = data.elements || [];
       console.log(`[OsmConnector] Retrieved ${elements.length} raw elements from Overpass.`);
 
-      // Filter and normalize elements that have names
-      const namedElements = elements.filter((el: any) => el.tags && el.tags.name);
+      // Keep only named elements with real coordinates; anything else would be
+      // stored at (0, 0) and pollute distance sorting/filtering.
+      const namedElements = elements.filter(
+        (el: any) => el.tags && el.tags.name && extractCoordinates(el) !== null
+      );
       
       const results: ScrapedBusiness[] = [];
       for (const el of namedElements) {
@@ -109,9 +125,8 @@ export class OsmConnector extends BaseConnector {
   protected normalize(rawItem: any): ScrapedBusiness {
     const tags = rawItem.tags || {};
     
-    // Extract location coordinates (nodes have lat/lon directly; ways with center have center.lat/center.lon)
-    const lat = rawItem.lat !== undefined ? rawItem.lat : rawItem.center?.lat;
-    const lon = rawItem.lon !== undefined ? rawItem.lon : rawItem.center?.lon;
+    // scrape() filters out elements without coordinates before normalising.
+    const coords = extractCoordinates(rawItem);
 
     const websiteUrl = tags.website || tags['contact:website'] || null;
     const phone = tags.phone || tags['contact:phone'] || tags['contact:mobile'] || null;
@@ -152,8 +167,8 @@ export class OsmConnector extends BaseConnector {
       category: tags.amenity || tags.shop || tags.craft || 'Local Business',
       address: address,
       city: city || null,
-      latitude: lat || 0.0,
-      longitude: lon || 0.0,
+      latitude: coords?.lat ?? 0,
+      longitude: coords?.lon ?? 0,
       hasWebsite: !!websiteUrl,
       websiteUrl: websiteUrl,
       phone: phone,

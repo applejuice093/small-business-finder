@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OsmConnector } from '../src/scraper/connectors/osm.js';
+import { OsmConnector, extractCoordinates } from '../src/scraper/connectors/osm.js';
 
 /** Exposes the protected normalize() for unit testing. */
 class TestableOsmConnector extends OsmConnector {
@@ -63,4 +63,18 @@ test('uses the center coordinates of ways and detects websites', () => {
   assert.equal(biz.reviewCount, 0);
   assert.equal(biz.rating, null);
   assert.equal(biz.sourceRefId, 'osm-way-7');
+});
+
+test('extractCoordinates reads nodes and way centers', () => {
+  assert.deepEqual(extractCoordinates({ lat: 1.5, lon: 2.5 }), { lat: 1.5, lon: 2.5 });
+  assert.deepEqual(extractCoordinates({ center: { lat: -3, lon: 4 } }), { lat: -3, lon: 4 });
+  // The equator / prime meridian are valid coordinates, not "missing".
+  assert.deepEqual(extractCoordinates({ lat: 0, lon: 0 }), { lat: 0, lon: 0 });
+});
+
+test('extractCoordinates returns null when coordinates are missing', () => {
+  assert.equal(extractCoordinates({ type: 'way', id: 1, tags: { name: 'No geometry' } }), null);
+  assert.equal(extractCoordinates({ lat: 'x', lon: 2 }), null);
+  assert.equal(extractCoordinates({ lat: Number.NaN, lon: 2 }), null);
+  assert.equal(extractCoordinates(undefined), null);
 });
