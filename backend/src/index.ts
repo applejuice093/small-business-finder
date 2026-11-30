@@ -298,9 +298,9 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
     } else {
       res.status(400).json({ error: `Unsupported action "${action}"` });
     }
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in POST /leads/bulk-action:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -490,9 +490,9 @@ app.get('/api/v1/outreach/sequences', async (req: Request, res: Response): Promi
       });
     }
     res.json(result);
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in GET /outreach/sequences:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -504,9 +504,9 @@ app.get('/api/v1/outreach/templates', async (req: Request, res: Response): Promi
   try {
     const templates = await db.query('SELECT id, name, channel, subject, body, created_at FROM outreach_templates ORDER BY created_at DESC');
     res.json(templates.rows);
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in GET /outreach/templates:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -544,9 +544,9 @@ app.get('/api/v1/outreach/enrollments', async (req: Request, res: Response): Pro
       ORDER BY e.enrolled_at DESC
     `);
     res.json(enrollments.rows);
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in GET /outreach/enrollments:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -570,9 +570,9 @@ app.post('/api/v1/outreach/enrollments/:id/toggle-pause', async (req: Request, r
       return;
     }
     res.json({ success: true, is_paused: result.rows[0].is_paused });
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in POST /outreach/enrollments/:id/toggle-pause:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
