@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import dotenv from 'dotenv';
 import { db } from './config/database.js';
 import { OsmConnector } from './scraper/connectors/osm.js';
@@ -556,6 +556,31 @@ app.post('/api/v1/outreach/process', async (req: Request, res: Response): Promis
     console.error('API Error in POST /outreach/process:', error);
     res.status(500).json({ error: 'Worker failed to run' });
   }
+});
+
+// Unknown API routes get a JSON 404 instead of Express's default HTML page.
+app.use('/api', (req: Request, res: Response) => {
+  res.status(404).json({ error: `No route for ${req.method} ${req.originalUrl}` });
+});
+
+// Final error handler: turn malformed or oversized JSON bodies into a 400
+// with a JSON body (the dashboard reads `error`), and anything else into a
+// generic 500 without leaking a stack trace.
+app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (err?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Request body is not valid JSON' });
+    return;
+  }
+  if (err?.type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request body is too large' });
+    return;
+  }
+  console.error('Unhandled API error:', err);
+  res.status(500).json({ error: 'Internal Server Error' });
 });
 
 app.listen(PORT, () => {
