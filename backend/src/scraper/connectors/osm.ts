@@ -1,5 +1,5 @@
 import { BaseConnector, ScrapedBusiness, ScrapeContext } from '../connector.js';
-import { extractContactEmail, normalizeWebsiteUrl } from '../email.js';
+import { extractContactEmail, isCrawlableUrl, normalizeWebsiteUrl } from '../email.js';
 
 /** Max time to wait for a business homepage when crawling for an email. */
 const CRAWL_TIMEOUT_MS = 2000;
@@ -100,6 +100,10 @@ export class OsmConnector extends BaseConnector {
    * slow website never fails the whole scrape.
    */
   private async crawlForEmail(websiteUrl: string): Promise<string | null> {
+    if (!isCrawlableUrl(websiteUrl)) {
+      console.warn(`[OsmConnector] Skipping non-public website URL: ${websiteUrl}`);
+      return null;
+    }
     const targetUrl = normalizeWebsiteUrl(websiteUrl);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), CRAWL_TIMEOUT_MS);
