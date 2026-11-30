@@ -26,9 +26,25 @@ const PORT = parsePort(process.env.PORT, 3001);
 const DEFAULT_SCRAPE_RADIUS_METERS = 5000;
 const MAX_SCRAPE_RADIUS_METERS = 50000;
 
+// Allowed browser origins, e.g. CORS_ORIGIN=http://localhost:5173. Accepts a
+// comma-separated list; unset or "*" keeps the permissive dev default.
+const corsOrigins = (process.env.CORS_ORIGIN ?? '*')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowAnyOrigin = corsOrigins.length === 0 || corsOrigins.includes('*');
+
 // Native CORS headers middleware
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  if (allowAnyOrigin) {
+    res.header('Access-Control-Allow-Origin', '*');
+  } else {
+    const origin = req.headers.origin;
+    if (origin && corsOrigins.includes(origin)) {
+      res.header('Access-Control-Allow-Origin', origin);
+    }
+    res.header('Vary', 'Origin');
+  }
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') {
