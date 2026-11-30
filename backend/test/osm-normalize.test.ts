@@ -32,6 +32,7 @@ test('normalizes a node with full address and contact tags', () => {
   assert.equal(biz.name, 'Downtown Bakery');
   assert.equal(biz.category, 'bakery');
   assert.equal(biz.address, '456 Oak Rd Seattle');
+  assert.equal(biz.city, 'Seattle');
   assert.equal(biz.latitude, 47.61);
   assert.equal(biz.longitude, -122.33);
   assert.equal(biz.phone, '+1 206-555-0244');
@@ -57,6 +58,7 @@ test('uses the center coordinates of ways and detects websites', () => {
   assert.equal(biz.hasWebsite, true);
   assert.equal(biz.websiteUrl, 'garage.test');
   assert.equal(biz.address, 'Unknown Address');
+  assert.equal(biz.city, null);
   assert.equal(biz.scale, 'unknown');
   assert.equal(biz.reviewCount, 0);
   assert.equal(biz.rating, null);

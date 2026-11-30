@@ -151,6 +151,7 @@ export class OsmConnector extends BaseConnector {
       name: tags.name,
       category: tags.amenity || tags.shop || tags.craft || 'Local Business',
       address: address,
+      city: city || null,
       latitude: lat || 0.0,
       longitude: lon || 0.0,
       hasWebsite: !!websiteUrl,

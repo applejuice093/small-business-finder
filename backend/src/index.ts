@@ -385,13 +385,14 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
       
       // Basic insert logic:
       const bizInsert = await db.query(`
-        INSERT INTO businesses (name, category, address, location, has_website, website_url, scale, review_count, review_rating, opportunity_score)
-        VALUES ($1, $2, $3, point($4, $5), $6, $7, $8, $9, $10, $11)
+        INSERT INTO businesses (name, category, address, city, location, has_website, website_url, scale, review_count, review_rating, opportunity_score)
+        VALUES ($1, $2, $3, $4, point($5, $6), $7, $8, $9, $10, $11, $12)
         RETURNING id
       `, [
         lead.name,
         lead.category,
         lead.address,
+        lead.city ?? null,
         lead.longitude, // location Point (x=lng, y=lat)
         lead.latitude,
         lead.hasWebsite,
