@@ -50,6 +50,7 @@ interface Lead {
 export default function Dashboard() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [leadsError, setLeadsError] = useState<string | null>(null);
   const [filterNoWebsite, setFilterNoWebsite] = useState(true);
   const [filterScale, setFilterScale] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -151,9 +152,15 @@ export default function Dashboard() {
       if (res.ok) {
         const result = await res.json();
         setLeads(result.data || []);
+        setLeadsError(null);
+      } else {
+        setLeads([]);
+        setLeadsError(await readApiError(res, `Server responded with ${res.status}`));
       }
     } catch (error) {
       console.error('Failed to fetch leads from server:', error);
+      setLeads([]);
+      setLeadsError('Could not reach the API server. Is the backend running?');
     } finally {
       setLoading(false);
     }
@@ -492,6 +499,12 @@ export default function Dashboard() {
               <div className="py-24 text-center">
                 <div className="inline-block w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mb-4" />
                 <p className="text-slate-400 text-sm">Searching leads database...</p>
+              </div>
+            ) : leadsError ? (
+              <div className="py-24 text-center text-slate-400" role="alert">
+                <AlertCircle className="w-10 h-10 mx-auto mb-3 text-rose-400" />
+                <p className="font-semibold text-white">Could not load leads</p>
+                <p className="text-xs text-slate-500 mt-1">{leadsError}</p>
               </div>
             ) : leads.length === 0 ? (
               <div className="py-24 text-center text-slate-400">
