@@ -418,22 +418,32 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
  */
 app.get('/api/v1/outreach/sequences', async (req: Request, res: Response): Promise<void> => {
   try {
-    const sequences = await db.query('SELECT id, name, description, created_at FROM outreach_sequences');
-    const result = [];
-    for (const seq of sequences.rows) {
-      const steps = await db.query(`
-        SELECT s.id, s.step_order, s.wait_days, t.name as template_name, t.channel, t.subject, t.body
-        FROM outreach_sequence_steps s
-        JOIN outreach_templates t ON s.template_id = t.id
-        WHERE s.sequence_id = $1
-        ORDER BY s.step_order ASC
-      `, [seq.id]);
-      result.push({
-        ...seq,
-        steps: steps.rows
-      });
-    }
-    res.json(result);
+    // One query instead of one per sequence: steps are aggregated into a
+    // JSON array ordered by step_order (empty array when a sequence has none).
+    const sequences = await db.query(`
+      SELECT
+        seq.id, seq.name, seq.description, seq.created_at,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'id', s.id,
+              'step_order', s.step_order,
+              'wait_days', s.wait_days,
+              'template_name', t.name,
+              'channel', t.channel,
+              'subject', t.subject,
+              'body', t.body
+            ) ORDER BY s.step_order
+          ) FILTER (WHERE s.id IS NOT NULL),
+          '[]'::json
+        ) AS steps
+      FROM outreach_sequences seq
+      LEFT JOIN outreach_sequence_steps s ON s.sequence_id = seq.id
+      LEFT JOIN outreach_templates t ON s.template_id = t.id
+      GROUP BY seq.id
+      ORDER BY seq.created_at ASC
+    `);
+    res.json(sequences.rows);
   } catch (error) {
     console.error('API Error in GET /outreach/sequences:', error);
     res.status(500).json({ error: 'Internal Server Error' });
