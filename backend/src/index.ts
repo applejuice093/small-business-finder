@@ -599,6 +599,25 @@ app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
   res.status(500).json({ error: 'Internal Server Error' });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`[Server] API running at http://localhost:${PORT}`);
 });
+
+// Graceful shutdown: stop accepting connections, let in-flight requests
+// finish, then close the PostgreSQL pool so Ctrl+C / `docker stop` exit cleanly.
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Server] ${signal} received, shutting down...`);
+  // Force-exit if something keeps the process alive for too long.
+  setTimeout(() => process.exit(1), 10_000).unref();
+  server.close(() => {
+    db.pool
+      .end()
+      .catch((err) => console.error('[Server] Error closing database pool:', err))
+      .finally(() => process.exit(0));
+  });
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
