@@ -57,6 +57,7 @@ v                                                                              v
 │   │   ├── config/
 │   │   │   └── database.ts        # PostgreSQL pool (requires DATABASE_URL)
 │   │   ├── lib/
+│   │   │   ├── env.ts             # Env var parsing (ports)
 │   │   │   ├── scoring.ts         # Opportunity Score heuristic
 │   │   │   └── validation.ts      # Request input validation helpers
 │   │   ├── outreach/
@@ -64,7 +65,8 @@ v                                                                              v
 │   │   │   └── worker.ts          # Outreach campaign queue sequence worker
 │   │   ├── scraper/
 │   │   │   ├── connector.ts       # Abstract base class for scraper connectors
-│   │   │   ├── email.ts           # Homepage contact-email extraction
+│   │   │   ├── email.ts           # Homepage contact-email extraction + crawl URL safety check
+│   │   │   ├── persist.ts         # Transactional insert of scraped leads
 │   │   │   └── connectors/
 │   │   │       ├── osm.ts           # OpenStreetMap Overpass connector (used by /scrape)
 │   │   │       └── google_places.ts # Google Places connector (mocked responses)
@@ -127,6 +129,9 @@ cp .env.example backend/.env
   printed to the console) and SMS/WhatsApp sends are simulated in the logs.
 - `SCRAPER_CONTACT_EMAIL` is sent in the Overpass User-Agent; `OVERPASS_API_URL`
   optionally points the scraper at another Overpass mirror.
+- `CORS_ORIGIN` (optional) restricts which browser origins may call the API,
+  e.g. `http://localhost:5173`. It defaults to `*`, which is fine locally but
+  should be narrowed anywhere else.
 - The frontend talks to `http://localhost:3001` by default. Set
   `VITE_API_BASE_URL` (e.g. in `frontend/.env.local`) to use another backend.
 
@@ -140,13 +145,18 @@ cp .env.example backend/.env
    pnpm dev
    ```
 3. Access the dashboard at `http://localhost:5173` (API on `http://localhost:3001`).
+4. Check the API can reach the database:
+   ```bash
+   curl http://localhost:3001/api/v1/health
+   # {"status":"ok","database":"up"}   (503 with "down" if PostgreSQL is unreachable)
+   ```
 
 ### 4. Checks
 Run these from the repo root:
 
 | Command | What it does |
 | :--- | :--- |
-| `pnpm test` | Backend unit tests (validation, scoring, templates, email extraction, OSM normalisation) |
+| `pnpm test` | Backend unit tests (validation, env parsing, scoring, templates, email extraction and crawl-URL safety, OSM normalisation) |
 | `pnpm typecheck` | Strict TypeScript check of backend source and tests |
 | `pnpm lint` | Oxlint on the frontend |
 | `pnpm build` | Compile the backend (`backend/dist`) and build the frontend (`frontend/dist`) |
@@ -158,7 +168,8 @@ Run these from the repo root:
 
 | Endpoint | Method | Description | Parameters |
 | :--- | :--- | :--- | :--- |
-| `/api/v1/leads` | `GET` | Retrieve paginated leads list | `has_website`, `scale`, `contact_status`, `category`, `ref_lat`, `ref_lng`, `radius_meters`, `sort_by` (`opportunity_score`, `review_count`, `distance`, anything else = newest), `order` (`asc`/`desc`), `limit` (1–100, default 20), `page` |
+| `/api/v1/health` | `GET` | Health check (200 when PostgreSQL answers, 503 otherwise) | None |
+| `/api/v1/leads` | `GET` | Retrieve paginated leads list | `has_website` (`true`/`false`, `1`/`0`, `yes`/`no`), `scale`, `contact_status`, `category` (literal substring match), `ref_lat`, `ref_lng`, `radius_meters` (needs `ref_lat`/`ref_lng`), `sort_by` (`opportunity_score`, `review_count`, `distance`, anything else = newest), `order` (`asc`/`desc`), `limit` (1–100, default 20), `page` |
 | `/api/v1/leads/bulk-action` | `POST` | Perform operations on selected leads | `business_ids` (UUIDs), `action` (`approve`, `reject`, `update_status`, `enroll_sequence`), `params` (`contact_status` or `sequence_id`/`enrolled_by`) |
 | `/api/v1/leads/:id/notes` | `POST` | Add annotation notes to a specific business | `note`, `author_id` (optional UUID) |
 | `/api/v1/scrape` | `POST` | Scrape OpenStreetMap for an amenity/shop/craft tag (e.g. `bakery`) | `query`, `latitude`, `longitude`, `radius_meters` (1–50000, default 5000) |
@@ -168,8 +179,14 @@ Run these from the repo root:
 | `/api/v1/outreach/enrollments/:id/toggle-pause` | `POST` | Pause or resume an enrollment | None |
 | `/api/v1/outreach/process` | `POST` | Manually run queue sequence steps | None |
 
-Invalid input (unknown enum values, malformed UUIDs, out-of-range coordinates)
-returns `400` with an `{ "error": "..." }` body.
+Invalid input (unknown enum values, malformed UUIDs, out-of-range coordinates,
+malformed JSON bodies) returns `400` with an `{ "error": "..." }` body. Unknown
+`/api` routes return a JSON `404`, and server errors return a generic `500`
+(details are only logged on the server).
+
+Enrolling a lead that is already active in the same sequence is skipped (the
+response message reports how many were skipped), so a double click never sends
+the sequence twice.
 
 Outreach templates support `{{ business_name }}`, `{{ category }}` and `{{ city }}` placeholders.
 
@@ -182,6 +199,6 @@ Outreach templates support `{{ business_name }}`, `{{ category }}` and `{{ city 
 ## ⚖️ Legal & Compliance Guide
 
 Before running campaigns, ensure compliance with these frameworks:
-1. **CAN-SPAM / CASL**: Always provide a visible unsubscribe link. Every opt-out request must set `opted_out = true` immediately inside the `contacts` table to block subsequent runs.
+1. **CAN-SPAM / CASL**: Always provide a visible unsubscribe link. Every opt-out request must set `opted_out = true` immediately inside the `contacts` table; the outreach worker never messages opted-out contacts, and skips businesses whose `contact_status` is `unsubscribed`.
 2. **WhatsApp Business Policies**: Exceeded spam reports cause phone number bans. Initiate contact with Meta-approved templates or request user opt-ins first.
-3. **Scraping Limits**: Respect `robots.txt` policies. Implement throttling and queue delays in your scraper worker to avoid IP rate-limiting.
+3. **Scraping Limits**: The homepage email crawler only fetches public `http(s)` URLs (local/private addresses are skipped), reads HTML only and stops after 512 KB. Respect `robots.txt` policies. Implement throttling and queue delays in your scraper worker to avoid IP rate-limiting.

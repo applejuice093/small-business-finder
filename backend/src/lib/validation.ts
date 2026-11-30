@@ -98,3 +98,26 @@ export type BusinessScale = (typeof BUSINESS_SCALES)[number];
 export function isBusinessScale(value: unknown): value is BusinessScale {
   return typeof value === 'string' && (BUSINESS_SCALES as readonly string[]).includes(value);
 }
+
+/**
+ * Escapes the LIKE/ILIKE wildcards `%` and `_` (and the escape character
+ * itself) so user input is matched literally. Use with PostgreSQL's default
+ * escape character, the backslash.
+ */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * Parses a boolean query-string flag. Accepts true/false, 1/0 and yes/no
+ * (case-insensitive). Returns undefined when the parameter is absent and
+ * null when it is present but not a recognisable boolean.
+ */
+export function parseBooleanParam(value: unknown): boolean | null | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (['true', '1', 'yes'].includes(normalized)) return true;
+  if (['false', '0', 'no'].includes(normalized)) return false;
+  return null;
+}

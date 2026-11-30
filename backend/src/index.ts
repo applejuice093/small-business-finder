@@ -1,9 +1,9 @@
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import dotenv from 'dotenv';
 import { db } from './config/database.js';
 import { OsmConnector } from './scraper/connectors/osm.js';
 import { processOutreachQueue } from './outreach/worker.js';
-import { calculateOpportunityScore } from './lib/scoring.js';
+import { saveScrapedLead } from './scraper/persist.js';
 import {
   parseSortOrder,
   parsePagination,
@@ -13,19 +13,38 @@ import {
   isBusinessScale,
   isContactStatus,
   isUuid,
+  escapeLikePattern,
+  parseBooleanParam,
 } from './lib/validation.js';
+import { parsePort } from './lib/env.js';
 
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = parsePort(process.env.PORT, 3001);
 
 const DEFAULT_SCRAPE_RADIUS_METERS = 5000;
 const MAX_SCRAPE_RADIUS_METERS = 50000;
 
+// Allowed browser origins, e.g. CORS_ORIGIN=http://localhost:5173. Accepts a
+// comma-separated list; unset or "*" keeps the permissive dev default.
+const corsOrigins = (process.env.CORS_ORIGIN ?? '*')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowAnyOrigin = corsOrigins.length === 0 || corsOrigins.includes('*');
+
 // Native CORS headers middleware
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  if (allowAnyOrigin) {
+    res.header('Access-Control-Allow-Origin', '*');
+  } else {
+    const origin = req.headers.origin;
+    if (origin && corsOrigins.includes(origin)) {
+      res.header('Access-Control-Allow-Origin', origin);
+    }
+    res.header('Vary', 'Origin');
+  }
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') {
@@ -36,6 +55,20 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json());
+
+/**
+ * GET /api/v1/health
+ * Liveness/readiness probe: reports whether the API can reach PostgreSQL.
+ */
+app.get('/api/v1/health', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    await db.query('SELECT 1');
+    res.json({ status: 'ok', database: 'up' });
+  } catch (error) {
+    console.error('Health check failed:', error);
+    res.status(503).json({ status: 'error', database: 'down' });
+  }
+});
 
 /**
  * GET /api/v1/leads
@@ -70,9 +103,15 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     const whereClauses: string[] = [];
     const queryParams: any[] = [];
 
-    // Filter by has_website
-    if (has_website !== undefined) {
-      queryParams.push(has_website === 'true');
+    // Filter by has_website. Anything that is not a recognisable boolean is
+    // rejected; previously e.g. ?has_website=yes silently meant "false".
+    const hasWebsite = parseBooleanParam(has_website);
+    if (hasWebsite === null) {
+      res.status(400).json({ error: 'has_website must be true or false' });
+      return;
+    }
+    if (hasWebsite !== undefined) {
+      queryParams.push(hasWebsite);
       whereClauses.push(`has_website = $${queryParams.length}`);
     }
 
@@ -99,9 +138,10 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
       whereClauses.push(`contact_status = $${queryParams.length}`);
     }
 
-    // Filter by category (fuzzy search)
-    if (category) {
-      queryParams.push(`%${category}%`);
+    // Filter by category (substring match). Wildcards in the input are
+    // escaped so "?category=%" does not match everything.
+    if (typeof category === 'string' && category.trim() !== '') {
+      queryParams.push(`%${escapeLikePattern(category.trim())}%`);
       whereClauses.push(`category ILIKE $${queryParams.length}`);
     }
 
@@ -109,6 +149,21 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     const refLat = parseLatitude(ref_lat);
     const refLng = parseLongitude(ref_lng);
     const hasRefPoint = refLat !== null && refLng !== null;
+
+    // radius_meters only makes sense around a valid reference point; reject
+    // junk instead of silently returning unfiltered results.
+    let radiusMeters: number | null = null;
+    if (radius_meters !== undefined && radius_meters !== '') {
+      radiusMeters = parseFiniteNumber(radius_meters);
+      if (radiusMeters === null || radiusMeters <= 0) {
+        res.status(400).json({ error: 'radius_meters must be a positive number' });
+        return;
+      }
+      if (!hasRefPoint) {
+        res.status(400).json({ error: 'radius_meters requires valid ref_lat and ref_lng' });
+        return;
+      }
+    }
 
     // Calculate distance if coordinates provided (PostgreSQL POINT type distance operator <->).
     // refLat/refLng are validated finite numbers, so interpolating them is safe.
@@ -120,8 +175,7 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
 
       queryParts[0] += `, ${distanceCalc} AS distance_km`;
 
-      const radiusMeters = parseFiniteNumber(radius_meters);
-      if (radiusMeters !== null && radiusMeters > 0) {
+      if (radiusMeters !== null) {
         whereClauses.push(`${distanceCalc} <= ${radiusMeters / 1000.0}`);
       }
     }
@@ -252,14 +306,27 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
 
       // Bulk enroll approved businesses (enforcement trigger prevents enrolling unapproved ones)
       let enrolledCount = 0;
-      let errors: string[] = [];
+      let skippedCount = 0;
+      const errors: string[] = [];
 
-      for (const bizId of business_ids) {
+      // De-duplicate ids so a repeated id in the payload cannot enroll twice.
+      for (const bizId of new Set<string>(business_ids)) {
         try {
-          await db.query(
-            'INSERT INTO outreach_enrollments (business_id, sequence_id, enrolled_by) VALUES ($1, $2, $3)',
+          // Skip leads already active in this sequence; enrolling them again
+          // would make the worker send every step twice.
+          const insert = await db.query(
+            `INSERT INTO outreach_enrollments (business_id, sequence_id, enrolled_by)
+             SELECT $1::uuid, $2::uuid, $3::uuid
+             WHERE NOT EXISTS (
+               SELECT 1 FROM outreach_enrollments
+               WHERE business_id = $1 AND sequence_id = $2 AND completed_at IS NULL
+             )`,
             [bizId, sequence_id, userId]
           );
+          if (insert.rowCount === 0) {
+            skippedCount++;
+            continue;
+          }
           enrolledCount++;
         } catch (e: any) {
           errors.push(`Lead ${bizId}: ${e.message}`);
@@ -268,15 +335,16 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
 
       res.json({
         success: true,
-        message: `Successfully enrolled ${enrolledCount} of ${business_ids.length} leads in sequence`,
+        message: `Successfully enrolled ${enrolledCount} of ${business_ids.length} leads in sequence` +
+          (skippedCount > 0 ? ` (${skippedCount} already enrolled)` : ''),
         errors: errors.length > 0 ? errors : undefined
       });
     } else {
       res.status(400).json({ error: `Unsupported action "${action}"` });
     }
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in POST /leads/bulk-action:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -364,76 +432,7 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
 
     let savedCount = 0;
     for (const lead of scrapedLeads) {
-      // Deduplicate: check if this business from OSM has already been scraped
-      const existingSource = await db.query(
-        'SELECT business_id FROM business_sources WHERE source_name = $1 AND source_ref_id = $2',
-        ['osm', lead.sourceRefId]
-      );
-
-      if (existingSource.rows.length > 0) {
-        // Already exists, skip insertion to prevent duplicates
-        continue;
-      }
-
-      // 1. Calculate Opportunity Score (see src/lib/scoring.ts for the weighting)
-      const oppScore = calculateOpportunityScore(lead);
-
-      // 2. Insert or update in database (deduplicating using sourceRefId)
-      // Since schema.sql has UNIQUE (business_id, source_name, source_ref_id) in business_sources,
-      // we check for existing sources. If duplicate of is configured, we link it.
-      
-      // Basic insert logic:
-      const bizInsert = await db.query(`
-        INSERT INTO businesses (name, category, address, location, has_website, website_url, scale, review_count, review_rating, opportunity_score)
-        VALUES ($1, $2, $3, point($4, $5), $6, $7, $8, $9, $10, $11)
-        RETURNING id
-      `, [
-        lead.name,
-        lead.category,
-        lead.address,
-        lead.longitude, // location Point (x=lng, y=lat)
-        lead.latitude,
-        lead.hasWebsite,
-        lead.websiteUrl,
-        lead.scale,
-        lead.reviewCount,
-        lead.rating,
-        oppScore
-      ]);
-
-      const businessId = bizInsert.rows[0].id;
-
-      // Log source metadata
-      await db.query(`
-        INSERT INTO business_sources (business_id, source_name, source_ref_id, raw_payload)
-        VALUES ($1, $2, $3, $4)
-      `, [businessId, connector.sourceName, lead.sourceRefId, JSON.stringify(lead.rawPayload)]);
-
-      // Insert primary phone contact if present
-      if (lead.phone) {
-        try {
-          await db.query(`
-            INSERT INTO contacts (business_id, contact_type, value, is_primary)
-            VALUES ($1, 'phone', $2, true)
-          `, [businessId, lead.phone]);
-        } catch (contactError) {
-          // Ignore unique contact value violation if duplicate
-        }
-      }
-      
-      // Insert primary email contact if present
-      if (lead.email) {
-        try {
-          await db.query(`
-            INSERT INTO contacts (business_id, contact_type, value, is_primary)
-            VALUES ($1, 'email', $2, true)
-          `, [businessId, lead.email]);
-        } catch (contactError) {
-          // Ignore unique contact value violation if duplicate
-        }
-      }
-
-      savedCount++;
+      if (await saveScrapedLead(connector.sourceName, lead)) savedCount++;
     }
 
     res.json({ success: true, message: `Scrape finished. Saved ${savedCount} leads.` });
@@ -449,25 +448,35 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
  */
 app.get('/api/v1/outreach/sequences', async (req: Request, res: Response): Promise<void> => {
   try {
-    const sequences = await db.query('SELECT id, name, description, created_at FROM outreach_sequences');
-    const result = [];
-    for (const seq of sequences.rows) {
-      const steps = await db.query(`
-        SELECT s.id, s.step_order, s.wait_days, t.name as template_name, t.channel, t.subject, t.body
-        FROM outreach_sequence_steps s
-        JOIN outreach_templates t ON s.template_id = t.id
-        WHERE s.sequence_id = $1
-        ORDER BY s.step_order ASC
-      `, [seq.id]);
-      result.push({
-        ...seq,
-        steps: steps.rows
-      });
-    }
-    res.json(result);
-  } catch (error: any) {
+    // One query instead of one per sequence: steps are aggregated into a
+    // JSON array ordered by step_order (empty array when a sequence has none).
+    const sequences = await db.query(`
+      SELECT
+        seq.id, seq.name, seq.description, seq.created_at,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'id', s.id,
+              'step_order', s.step_order,
+              'wait_days', s.wait_days,
+              'template_name', t.name,
+              'channel', t.channel,
+              'subject', t.subject,
+              'body', t.body
+            ) ORDER BY s.step_order
+          ) FILTER (WHERE s.id IS NOT NULL),
+          '[]'::json
+        ) AS steps
+      FROM outreach_sequences seq
+      LEFT JOIN outreach_sequence_steps s ON s.sequence_id = seq.id
+      LEFT JOIN outreach_templates t ON s.template_id = t.id
+      GROUP BY seq.id
+      ORDER BY seq.created_at ASC
+    `);
+    res.json(sequences.rows);
+  } catch (error) {
     console.error('API Error in GET /outreach/sequences:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -479,9 +488,9 @@ app.get('/api/v1/outreach/templates', async (req: Request, res: Response): Promi
   try {
     const templates = await db.query('SELECT id, name, channel, subject, body, created_at FROM outreach_templates ORDER BY created_at DESC');
     res.json(templates.rows);
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in GET /outreach/templates:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -519,9 +528,9 @@ app.get('/api/v1/outreach/enrollments', async (req: Request, res: Response): Pro
       ORDER BY e.enrolled_at DESC
     `);
     res.json(enrollments.rows);
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in GET /outreach/enrollments:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -545,9 +554,9 @@ app.post('/api/v1/outreach/enrollments/:id/toggle-pause', async (req: Request, r
       return;
     }
     res.json({ success: true, is_paused: result.rows[0].is_paused });
-  } catch (error: any) {
+  } catch (error) {
     console.error('API Error in POST /outreach/enrollments/:id/toggle-pause:', error);
-    res.status(500).json({ error: error.message || 'Internal Server Error' });
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 });
 
@@ -565,6 +574,50 @@ app.post('/api/v1/outreach/process', async (req: Request, res: Response): Promis
   }
 });
 
-app.listen(PORT, () => {
+// Unknown API routes get a JSON 404 instead of Express's default HTML page.
+app.use('/api', (req: Request, res: Response) => {
+  res.status(404).json({ error: `No route for ${req.method} ${req.originalUrl}` });
+});
+
+// Final error handler: turn malformed or oversized JSON bodies into a 400
+// with a JSON body (the dashboard reads `error`), and anything else into a
+// generic 500 without leaking a stack trace.
+app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (err?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Request body is not valid JSON' });
+    return;
+  }
+  if (err?.type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request body is too large' });
+    return;
+  }
+  console.error('Unhandled API error:', err);
+  res.status(500).json({ error: 'Internal Server Error' });
+});
+
+const server = app.listen(PORT, () => {
   console.log(`[Server] API running at http://localhost:${PORT}`);
 });
+
+// Graceful shutdown: stop accepting connections, let in-flight requests
+// finish, then close the PostgreSQL pool so Ctrl+C / `docker stop` exit cleanly.
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Server] ${signal} received, shutting down...`);
+  // Force-exit if something keeps the process alive for too long.
+  setTimeout(() => process.exit(1), 10_000).unref();
+  server.close(() => {
+    db.pool
+      .end()
+      .catch((err) => console.error('[Server] Error closing database pool:', err))
+      .finally(() => process.exit(0));
+  });
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

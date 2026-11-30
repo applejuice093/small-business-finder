@@ -2,6 +2,7 @@ import { db } from '../config/database.js';
 import nodemailer from 'nodemailer';
 import twilio from 'twilio';
 import { renderTemplate } from './templates.js';
+import { parsePort } from '../lib/env.js';
 
 interface SequenceStep {
   id: string;
@@ -19,7 +20,7 @@ async function getTransporter(): Promise<nodemailer.Transporter> {
   if (cachedTransporter) return cachedTransporter;
 
   const host = process.env.SMTP_HOST;
-  const port = parseInt(process.env.SMTP_PORT || '587');
+  const port = parsePort(process.env.SMTP_PORT, 587);
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
 
@@ -146,7 +147,10 @@ export async function processOutreachQueue(): Promise<void> {
         b.city AS business_city
       FROM outreach_enrollments e
       JOIN businesses b ON e.business_id = b.id
-      WHERE e.completed_at IS NULL AND e.is_paused = false
+      WHERE e.completed_at IS NULL
+        AND e.is_paused = false
+        -- Compliance: never message a business that has unsubscribed.
+        AND b.contact_status <> 'unsubscribed'
     `);
 
     const enrollments = enrollmentsQuery.rows;
@@ -210,18 +214,20 @@ export async function processOutreachQueue(): Promise<void> {
         : undefined;
       const renderedBody = renderTemplate(step.body, enrollment);
 
-      // 5. Fetch recipient contact details
+      // 5. Fetch recipient contact details. Contacts flagged opted_out must
+      // never be messaged again (CAN-SPAM / CASL), so they are excluded here.
       const contactType = step.channel === 'email' ? 'email' : 'phone';
       const contactQuery = await db.query(`
-        SELECT value FROM contacts
-        WHERE business_id = $1 AND contact_type = $2
+        SELECT id, value FROM contacts
+        WHERE business_id = $1 AND contact_type = $2 AND opted_out IS NOT TRUE
         ORDER BY is_primary DESC LIMIT 1
       `, [enrollment.business_id, contactType]);
 
-      const contactValue = contactQuery.rows[0]?.value;
+      const contactId: string | undefined = contactQuery.rows[0]?.id;
+      const contactValue: string | undefined = contactQuery.rows[0]?.value;
 
       if (!contactValue) {
-        const errorMsg = `No primary ${contactType} contact found for business "${enrollment.business_name}"`;
+        const errorMsg = `No ${contactType} contact (that has not opted out) found for business "${enrollment.business_name}"`;
         console.warn(`[Outreach Worker] ${errorMsg}`);
         
         // Log a failed message in the database
@@ -254,12 +260,13 @@ export async function processOutreachQueue(): Promise<void> {
       // 7. Log message delivery in the database
       const messageIdQuery = await db.query(`
         INSERT INTO outreach_messages (
-          enrollment_id, business_id, channel, template_id, rendered_body, status, provider_msg_id, error_detail, sent_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+          enrollment_id, business_id, contact_id, channel, template_id, rendered_body, status, provider_msg_id, error_detail, sent_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
         RETURNING id
       `, [
         enrollment.enrollment_id,
         enrollment.business_id,
+        contactId ?? null,
         step.channel,
         step.template_id,
         renderedBody,

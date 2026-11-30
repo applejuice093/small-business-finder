@@ -2,6 +2,8 @@ export interface ScrapedBusiness {
   name: string;
   category?: string | null;
   address?: string | null;
+  /** Town/city name; used by the {{ city }} outreach template placeholder. */
+  city?: string | null;
   latitude: number;
   longitude: number;
   hasWebsite: boolean;
