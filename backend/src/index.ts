@@ -276,14 +276,27 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
 
       // Bulk enroll approved businesses (enforcement trigger prevents enrolling unapproved ones)
       let enrolledCount = 0;
-      let errors: string[] = [];
+      let skippedCount = 0;
+      const errors: string[] = [];
 
-      for (const bizId of business_ids) {
+      // De-duplicate ids so a repeated id in the payload cannot enroll twice.
+      for (const bizId of new Set<string>(business_ids)) {
         try {
-          await db.query(
-            'INSERT INTO outreach_enrollments (business_id, sequence_id, enrolled_by) VALUES ($1, $2, $3)',
+          // Skip leads already active in this sequence; enrolling them again
+          // would make the worker send every step twice.
+          const insert = await db.query(
+            `INSERT INTO outreach_enrollments (business_id, sequence_id, enrolled_by)
+             SELECT $1::uuid, $2::uuid, $3::uuid
+             WHERE NOT EXISTS (
+               SELECT 1 FROM outreach_enrollments
+               WHERE business_id = $1 AND sequence_id = $2 AND completed_at IS NULL
+             )`,
             [bizId, sequence_id, userId]
           );
+          if (insert.rowCount === 0) {
+            skippedCount++;
+            continue;
+          }
           enrolledCount++;
         } catch (e: any) {
           errors.push(`Lead ${bizId}: ${e.message}`);
@@ -292,7 +305,8 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
 
       res.json({
         success: true,
-        message: `Successfully enrolled ${enrolledCount} of ${business_ids.length} leads in sequence`,
+        message: `Successfully enrolled ${enrolledCount} of ${business_ids.length} leads in sequence` +
+          (skippedCount > 0 ? ` (${skippedCount} already enrolled)` : ''),
         errors: errors.length > 0 ? errors : undefined
       });
     } else {
