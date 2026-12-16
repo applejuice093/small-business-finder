@@ -18,7 +18,7 @@ import {
   parseLeadSortField,
   LEAD_SORT_FIELDS,
 } from './lib/validation.js';
-import { parsePort } from './lib/env.js';
+import { parseCorsOrigins, parsePort } from './lib/env.js';
 
 dotenv.config();
 
@@ -30,11 +30,7 @@ const MAX_SCRAPE_RADIUS_METERS = 50000;
 
 // Allowed browser origins, e.g. CORS_ORIGIN=http://localhost:5173. Accepts a
 // comma-separated list; unset or "*" keeps the permissive dev default.
-const corsOrigins = (process.env.CORS_ORIGIN ?? '*')
-  .split(',')
-  .map((o) => o.trim())
-  .filter(Boolean);
-const allowAnyOrigin = corsOrigins.length === 0 || corsOrigins.includes('*');
+const { allowAny: allowAnyOrigin, origins: corsOrigins } = parseCorsOrigins(process.env.CORS_ORIGIN);
 
 // Native CORS headers middleware
 app.use((req, res, next) => {
