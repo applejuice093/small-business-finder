@@ -10,6 +10,27 @@ const MAX_CRAWL_BYTES = 512 * 1024;
 /** Public Overpass instance; override with OVERPASS_API_URL to use another mirror. */
 const DEFAULT_OVERPASS_URL = 'https://overpass.private.coffee/api/interpreter';
 
+/** Longest OSM tag value accepted from a search query. */
+export const MAX_OSM_TAG_LENGTH = 64;
+
+/**
+ * Turns a free-text search such as "Coffee Shop" into an OSM tag value
+ * ("coffee_shop"): lower-cased, anything other than a-z, 0-9 and "_" becomes
+ * "_", repeated underscores collapse and leading/trailing ones are dropped.
+ * Returns null when nothing usable is left (e.g. "!!!") or the result is
+ * longer than MAX_OSM_TAG_LENGTH, so no pointless Overpass query is sent.
+ */
+export function toOsmTagValue(query: string): string | null {
+  const tag = query
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  if (tag === '' || tag.length > MAX_OSM_TAG_LENGTH) return null;
+  return tag;
+}
+
 /**
  * Returns the coordinates of an Overpass element: nodes carry lat/lon
  * directly, ways and relations (with `out center`) carry center.lat/lon.
@@ -56,7 +77,11 @@ export class OsmConnector extends BaseConnector {
     console.log(`[OsmConnector] Scraping initiated for query: "${context.query}" near (${context.latitude}, ${context.longitude})`);
 
     // Clean up query terms to match Overpass exact tags
-    const cleanQuery = context.query.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const cleanQuery = toOsmTagValue(context.query);
+    if (cleanQuery === null) {
+      console.warn(`[OsmConnector] Query "${context.query}" is not a usable OSM tag; skipping.`);
+      return [];
+    }
 
     // Overpass QL query: Find nodes or ways around coordinates within radius matching tags exactly
     const overpassQuery = `
