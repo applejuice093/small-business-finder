@@ -532,31 +532,30 @@ app.get('/api/v1/outreach/templates', async (req: Request, res: Response): Promi
  */
 app.get('/api/v1/outreach/enrollments', async (req: Request, res: Response): Promise<void> => {
   try {
+    // One LATERAL lookup fetches both fields of the latest message instead of
+    // two correlated subqueries that each scanned outreach_messages.
     const enrollments = await db.query(`
-      SELECT 
-        e.id, 
-        e.current_step, 
+      SELECT
+        e.id,
+        e.current_step,
         e.is_paused,
-        e.enrolled_at, 
+        e.enrolled_at,
         e.completed_at,
-        b.name as business_name, 
-        b.category as business_category,
-        s.name as sequence_name,
-        (
-          SELECT m.sent_at 
-          FROM outreach_messages m 
-          WHERE m.enrollment_id = e.id 
-          ORDER BY m.sent_at DESC LIMIT 1
-        ) as last_sent_at,
-        (
-          SELECT m.status 
-          FROM outreach_messages m 
-          WHERE m.enrollment_id = e.id 
-          ORDER BY m.sent_at DESC LIMIT 1
-        ) as last_status
+        b.name AS business_name,
+        b.category AS business_category,
+        s.name AS sequence_name,
+        last_msg.sent_at AS last_sent_at,
+        last_msg.status AS last_status
       FROM outreach_enrollments e
       JOIN businesses b ON e.business_id = b.id
       JOIN outreach_sequences s ON e.sequence_id = s.id
+      LEFT JOIN LATERAL (
+        SELECT m.sent_at, m.status
+        FROM outreach_messages m
+        WHERE m.enrollment_id = e.id
+        ORDER BY m.sent_at DESC
+        LIMIT 1
+      ) last_msg ON true
       ORDER BY e.enrolled_at DESC
     `);
     res.json(enrollments.rows);
