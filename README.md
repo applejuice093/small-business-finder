@@ -156,7 +156,7 @@ Run these from the repo root:
 
 | Command | What it does |
 | :--- | :--- |
-| `pnpm test` | Backend unit tests (validation, env parsing, scoring, templates, email extraction and crawl-URL safety, OSM normalisation) |
+| `pnpm test` | Backend unit tests (validation, env/CORS parsing, scoring, templates, outreach scheduling, email extraction and crawl-URL safety, OSM normalisation). They need no database. |
 | `pnpm typecheck` | Strict TypeScript check of backend source and tests |
 | `pnpm lint` | Oxlint on the frontend |
 | `pnpm build` | Compile the backend (`backend/dist`) and build the frontend (`frontend/dist`) |
@@ -169,10 +169,10 @@ Run these from the repo root:
 | Endpoint | Method | Description | Parameters |
 | :--- | :--- | :--- | :--- |
 | `/api/v1/health` | `GET` | Health check (200 when PostgreSQL answers, 503 otherwise) | None |
-| `/api/v1/leads` | `GET` | Retrieve paginated leads list | `has_website` (`true`/`false`, `1`/`0`, `yes`/`no`), `scale`, `contact_status`, `category` (literal substring match), `ref_lat`, `ref_lng`, `radius_meters` (needs `ref_lat`/`ref_lng`), `sort_by` (`opportunity_score`, `review_count`, `distance`, anything else = newest), `order` (`asc`/`desc`), `limit` (1–100, default 20), `page` |
-| `/api/v1/leads/bulk-action` | `POST` | Perform operations on selected leads | `business_ids` (UUIDs), `action` (`approve`, `reject`, `update_status`, `enroll_sequence`), `params` (`contact_status` or `sequence_id`/`enrolled_by`) |
-| `/api/v1/leads/:id/notes` | `POST` | Add annotation notes to a specific business | `note`, `author_id` (optional UUID) |
-| `/api/v1/scrape` | `POST` | Scrape OpenStreetMap for an amenity/shop/craft tag (e.g. `bakery`) | `query`, `latitude`, `longitude`, `radius_meters` (1–50000, default 5000) |
+| `/api/v1/leads` | `GET` | Retrieve paginated leads list | `has_website` (`true`/`false`, `1`/`0`, `yes`/`no`), `scale`, `contact_status`, `category` (literal substring match), `ref_lat`, `ref_lng`, `radius_meters` (needs `ref_lat`/`ref_lng`), `sort_by` (`opportunity_score` (default), `review_count`, `distance`, `created_at`; other values return `400`; `distance` without `ref_lat`/`ref_lng` falls back to newest), `order` (`asc`/`desc`), `limit` (1–100, default 20), `page` |
+| `/api/v1/leads/bulk-action` | `POST` | Perform operations on selected leads | `business_ids` (up to 500 UUIDs; duplicates are ignored), `action` (`approve`, `reject`, `update_status`, `enroll_sequence`), `params` (`contact_status` or `sequence_id`/`enrolled_by`) |
+| `/api/v1/leads/:id/notes` | `POST` | Add annotation notes to a specific business | `note` (up to 5000 characters), `author_id` (optional UUID) |
+| `/api/v1/scrape` | `POST` | Scrape OpenStreetMap for an amenity/shop/craft tag (e.g. `bakery`) | `query` (an OSM tag such as `bakery`; free text like `Coffee Shop` becomes `coffee_shop`, max 64 chars), `latitude`, `longitude`, `radius_meters` (1–50000, default 5000) |
 | `/api/v1/outreach/sequences` | `GET` | List sequences with their ordered steps and templates | None |
 | `/api/v1/outreach/templates` | `GET` | List outreach templates | None |
 | `/api/v1/outreach/enrollments` | `GET` | List enrollments with last message status | None |
@@ -187,6 +187,13 @@ malformed JSON bodies) returns `400` with an `{ "error": "..." }` body. Unknown
 Enrolling a lead that is already active in the same sequence is skipped (the
 response message reports how many were skipped), so a double click never sends
 the sequence twice.
+
+Bulk `approve`, `reject` and `update_status` responses report how many leads
+were actually updated (ids that no longer exist are not counted).
+
+Each sequence step's `wait_days` is measured from the previous message sent
+to that lead or, for the first step, from the moment the lead was enrolled.
+Steps with `wait_days = 0` go out on the next queue run.
 
 Outreach templates support `{{ business_name }}`, `{{ category }}` and `{{ city }}` placeholders.
 
