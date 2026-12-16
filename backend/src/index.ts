@@ -15,6 +15,8 @@ import {
   isUuid,
   escapeLikePattern,
   parseBooleanParam,
+  parseLeadSortField,
+  LEAD_SORT_FIELDS,
 } from './lib/validation.js';
 import { parsePort } from './lib/env.js';
 
@@ -86,13 +88,20 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
       radius_meters,
       limit,
       page,
-      sort_by = 'opportunity_score',
+      sort_by,
       order,
     } = req.query;
 
     // `order` is interpolated into ORDER BY (it cannot be a bind parameter), so
     // it must be whitelisted to 'asc' | 'desc' to prevent SQL injection.
     const sortOrder = parseSortOrder(order);
+
+    // sort_by picks a column for ORDER BY, so it is whitelisted as well.
+    const sortField = parseLeadSortField(sort_by);
+    if (sortField === null) {
+      res.status(400).json({ error: `sort_by must be one of: ${LEAD_SORT_FIELDS.join(', ')}` });
+      return;
+    }
 
     // Clamp pagination to positive integers (limit capped at MAX_PAGE_SIZE) so
     // ?limit=abc or ?page=-1 no longer produce NaN / negative OFFSET errors.
@@ -190,13 +199,15 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     }
 
     // Sorting
+    // `distance` without a valid reference point falls back to newest first,
+    // so the dashboard keeps working while the coordinate inputs are empty.
     let orderBy = 'ORDER BY ';
-    if (sort_by === 'distance' && hasRefPoint) {
+    if (sortField === 'distance' && hasRefPoint) {
       // refLat/refLng are validated finite numbers, so interpolation is safe.
       orderBy += `(location <-> point(${refLng}, ${refLat})) ${sortOrder}`;
-    } else if (sort_by === 'opportunity_score') {
+    } else if (sortField === 'opportunity_score') {
       orderBy += `opportunity_score ${sortOrder}`;
-    } else if (sort_by === 'review_count') {
+    } else if (sortField === 'review_count') {
       orderBy += `review_count ${sortOrder}`;
     } else {
       orderBy += `created_at ${sortOrder}`;
