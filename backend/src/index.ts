@@ -17,6 +17,7 @@ import {
   parseBooleanParam,
   parseLeadSortField,
   LEAD_SORT_FIELDS,
+  MAX_BULK_IDS,
 } from './lib/validation.js';
 import { parseCorsOrigins, parsePort } from './lib/env.js';
 
@@ -257,11 +258,19 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
     return;
   }
 
+  if (business_ids.length > MAX_BULK_IDS) {
+    res.status(400).json({ error: `At most ${MAX_BULK_IDS} business_ids can be processed per request` });
+    return;
+  }
+
   const invalidIds = business_ids.filter((id: unknown) => !isUuid(id));
   if (invalidIds.length > 0) {
     res.status(400).json({ error: `business_ids must be UUIDs (invalid: ${invalidIds.slice(0, 5).join(', ')})` });
     return;
   }
+
+  // De-duplicate so a repeated id is neither processed nor counted twice.
+  const ids = [...new Set<string>(business_ids)];
 
   try {
     if (action === 'update_status') {
@@ -270,23 +279,25 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
         res.status(400).json({ error: `params.contact_status must be a valid contact status` });
         return;
       }
-      await db.query(
+      // Report rowCount (leads that actually exist) rather than the number of
+      // ids sent, so stale or deleted ids do not inflate the message.
+      const result = await db.query(
         'UPDATE businesses SET contact_status = $1 WHERE id = ANY($2)',
-        [contact_status, business_ids]
+        [contact_status, ids]
       );
-      res.json({ success: true, message: `Updated contact status to "${contact_status}" for ${business_ids.length} leads` });
+      res.json({ success: true, message: `Updated contact status to "${contact_status}" for ${result.rowCount ?? 0} leads` });
     } else if (action === 'approve') {
-      await db.query(
+      const result = await db.query(
         "UPDATE businesses SET approval_status = 'approved' WHERE id = ANY($1)",
-        [business_ids]
+        [ids]
       );
-      res.json({ success: true, message: `Approved ${business_ids.length} leads for outreach` });
+      res.json({ success: true, message: `Approved ${result.rowCount ?? 0} leads for outreach` });
     } else if (action === 'reject') {
-      await db.query(
+      const result = await db.query(
         "UPDATE businesses SET approval_status = 'rejected' WHERE id = ANY($1)",
-        [business_ids]
+        [ids]
       );
-      res.json({ success: true, message: `Rejected ${business_ids.length} leads` });
+      res.json({ success: true, message: `Rejected ${result.rowCount ?? 0} leads` });
     } else if (action === 'enroll_sequence') {
       const { sequence_id, enrolled_by } = params;
       if (!isUuid(sequence_id)) {
@@ -319,8 +330,7 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
       let skippedCount = 0;
       const errors: string[] = [];
 
-      // De-duplicate ids so a repeated id in the payload cannot enroll twice.
-      for (const bizId of new Set<string>(business_ids)) {
+      for (const bizId of ids) {
         try {
           // Skip leads already active in this sequence; enrolling them again
           // would make the worker send every step twice.
@@ -345,7 +355,7 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
 
       res.json({
         success: true,
-        message: `Successfully enrolled ${enrolledCount} of ${business_ids.length} leads in sequence` +
+        message: `Successfully enrolled ${enrolledCount} of ${ids.length} leads in sequence` +
           (skippedCount > 0 ? ` (${skippedCount} already enrolled)` : ''),
         errors: errors.length > 0 ? errors : undefined
       });

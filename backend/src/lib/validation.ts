@@ -69,6 +69,9 @@ export function parseLongitude(value: unknown): number | null {
   return n !== null && n >= -180 && n <= 180 ? n : null;
 }
 
+/** Most leads a single bulk action may touch, to keep requests bounded. */
+export const MAX_BULK_IDS = 500;
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** True when the value is a canonical UUID string (any version). */
