@@ -223,8 +223,11 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     const finalQuery = queryParts.join(' ');
     const finalCountQuery = countQueryParts.join(' ');
 
-    const dataResult = await db.query(finalQuery, queryParams);
-    const countResult = await db.query(finalCountQuery, queryParams.slice(0, -2)); // omit limit & offset params
+    // The page and the total count are independent, so run them in parallel.
+    const [dataResult, countResult] = await Promise.all([
+      db.query(finalQuery, queryParams),
+      db.query(finalCountQuery, queryParams.slice(0, -2)), // omit limit & offset params
+    ]);
 
     const totalLeads = parseInt(countResult.rows[0].count, 10);
 
