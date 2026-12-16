@@ -1,7 +1,7 @@
 import express, { NextFunction, Request, Response } from 'express';
 import dotenv from 'dotenv';
 import { db } from './config/database.js';
-import { OsmConnector } from './scraper/connectors/osm.js';
+import { MAX_OSM_TAG_LENGTH, OsmConnector, toOsmTagValue } from './scraper/connectors/osm.js';
 import { processOutreachQueue } from './outreach/worker.js';
 import { saveScrapedLead } from './scraper/persist.js';
 import {
@@ -427,6 +427,13 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
 
   if (typeof query !== 'string' || query.trim() === '' || latitude === undefined || longitude === undefined) {
     res.status(400).json({ error: 'query, latitude, and longitude are required' });
+    return;
+  }
+
+  if (toOsmTagValue(query) === null) {
+    res.status(400).json({
+      error: `query must contain letters or digits and be at most ${MAX_OSM_TAG_LENGTH} characters (e.g. "bakery")`,
+    });
     return;
   }
 
