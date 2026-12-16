@@ -62,6 +62,7 @@ v                                                                              v
 │   │   │   └── validation.ts      # Request input validation helpers
 │   │   ├── outreach/
 │   │   │   ├── templates.ts       # {{ placeholder }} template rendering
+│   │   │   ├── schedule.ts        # wait_days timing for sequence steps
 │   │   │   └── worker.ts          # Outreach campaign queue sequence worker
 │   │   ├── scraper/
 │   │   │   ├── connector.ts       # Abstract base class for scraper connectors
