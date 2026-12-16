@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OsmConnector, extractCoordinates } from '../src/scraper/connectors/osm.js';
+import {
+  OsmConnector,
+  extractCoordinates,
+  toOsmTagValue,
+  MAX_OSM_TAG_LENGTH,
+} from '../src/scraper/connectors/osm.js';
 
 /** Exposes the protected normalize() for unit testing. */
 class TestableOsmConnector extends OsmConnector {
@@ -77,4 +82,19 @@ test('extractCoordinates returns null when coordinates are missing', () => {
   assert.equal(extractCoordinates({ lat: 'x', lon: 2 }), null);
   assert.equal(extractCoordinates({ lat: Number.NaN, lon: 2 }), null);
   assert.equal(extractCoordinates(undefined), null);
+});
+
+test('toOsmTagValue turns free text into an OSM tag value', () => {
+  assert.equal(toOsmTagValue('bakery'), 'bakery');
+  assert.equal(toOsmTagValue('  Coffee Shop '), 'coffee_shop');
+  assert.equal(toOsmTagValue('hair--dresser'), 'hair_dresser');
+  assert.equal(toOsmTagValue('car_repair'), 'car_repair');
+  assert.equal(toOsmTagValue('"]; out;'), 'out');
+});
+
+test('toOsmTagValue rejects empty or oversized queries', () => {
+  assert.equal(toOsmTagValue(''), null);
+  assert.equal(toOsmTagValue('!!!'), null);
+  assert.equal(toOsmTagValue('a'.repeat(MAX_OSM_TAG_LENGTH)), 'a'.repeat(MAX_OSM_TAG_LENGTH));
+  assert.equal(toOsmTagValue('a'.repeat(MAX_OSM_TAG_LENGTH + 1)), null);
 });

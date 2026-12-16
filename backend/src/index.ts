@@ -1,7 +1,7 @@
 import express, { NextFunction, Request, Response } from 'express';
 import dotenv from 'dotenv';
 import { db } from './config/database.js';
-import { OsmConnector } from './scraper/connectors/osm.js';
+import { MAX_OSM_TAG_LENGTH, OsmConnector, toOsmTagValue } from './scraper/connectors/osm.js';
 import { processOutreachQueue } from './outreach/worker.js';
 import { saveScrapedLead } from './scraper/persist.js';
 import {
@@ -15,8 +15,12 @@ import {
   isUuid,
   escapeLikePattern,
   parseBooleanParam,
+  parseLeadSortField,
+  LEAD_SORT_FIELDS,
+  MAX_BULK_IDS,
+  MAX_NOTE_LENGTH,
 } from './lib/validation.js';
-import { parsePort } from './lib/env.js';
+import { parseCorsOrigins, parsePort } from './lib/env.js';
 
 dotenv.config();
 
@@ -28,11 +32,7 @@ const MAX_SCRAPE_RADIUS_METERS = 50000;
 
 // Allowed browser origins, e.g. CORS_ORIGIN=http://localhost:5173. Accepts a
 // comma-separated list; unset or "*" keeps the permissive dev default.
-const corsOrigins = (process.env.CORS_ORIGIN ?? '*')
-  .split(',')
-  .map((o) => o.trim())
-  .filter(Boolean);
-const allowAnyOrigin = corsOrigins.length === 0 || corsOrigins.includes('*');
+const { allowAny: allowAnyOrigin, origins: corsOrigins } = parseCorsOrigins(process.env.CORS_ORIGIN);
 
 // Native CORS headers middleware
 app.use((req, res, next) => {
@@ -86,13 +86,20 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
       radius_meters,
       limit,
       page,
-      sort_by = 'opportunity_score',
+      sort_by,
       order,
     } = req.query;
 
     // `order` is interpolated into ORDER BY (it cannot be a bind parameter), so
     // it must be whitelisted to 'asc' | 'desc' to prevent SQL injection.
     const sortOrder = parseSortOrder(order);
+
+    // sort_by picks a column for ORDER BY, so it is whitelisted as well.
+    const sortField = parseLeadSortField(sort_by);
+    if (sortField === null) {
+      res.status(400).json({ error: `sort_by must be one of: ${LEAD_SORT_FIELDS.join(', ')}` });
+      return;
+    }
 
     // Clamp pagination to positive integers (limit capped at MAX_PAGE_SIZE) so
     // ?limit=abc or ?page=-1 no longer produce NaN / negative OFFSET errors.
@@ -190,13 +197,15 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     }
 
     // Sorting
+    // `distance` without a valid reference point falls back to newest first,
+    // so the dashboard keeps working while the coordinate inputs are empty.
     let orderBy = 'ORDER BY ';
-    if (sort_by === 'distance' && hasRefPoint) {
+    if (sortField === 'distance' && hasRefPoint) {
       // refLat/refLng are validated finite numbers, so interpolation is safe.
       orderBy += `(location <-> point(${refLng}, ${refLat})) ${sortOrder}`;
-    } else if (sort_by === 'opportunity_score') {
+    } else if (sortField === 'opportunity_score') {
       orderBy += `opportunity_score ${sortOrder}`;
-    } else if (sort_by === 'review_count') {
+    } else if (sortField === 'review_count') {
       orderBy += `review_count ${sortOrder}`;
     } else {
       orderBy += `created_at ${sortOrder}`;
@@ -212,8 +221,11 @@ app.get('/api/v1/leads', async (req: Request, res: Response): Promise<void> => {
     const finalQuery = queryParts.join(' ');
     const finalCountQuery = countQueryParts.join(' ');
 
-    const dataResult = await db.query(finalQuery, queryParams);
-    const countResult = await db.query(finalCountQuery, queryParams.slice(0, -2)); // omit limit & offset params
+    // The page and the total count are independent, so run them in parallel.
+    const [dataResult, countResult] = await Promise.all([
+      db.query(finalQuery, queryParams),
+      db.query(finalCountQuery, queryParams.slice(0, -2)), // omit limit & offset params
+    ]);
 
     const totalLeads = parseInt(countResult.rows[0].count, 10);
 
@@ -247,11 +259,19 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
     return;
   }
 
+  if (business_ids.length > MAX_BULK_IDS) {
+    res.status(400).json({ error: `At most ${MAX_BULK_IDS} business_ids can be processed per request` });
+    return;
+  }
+
   const invalidIds = business_ids.filter((id: unknown) => !isUuid(id));
   if (invalidIds.length > 0) {
     res.status(400).json({ error: `business_ids must be UUIDs (invalid: ${invalidIds.slice(0, 5).join(', ')})` });
     return;
   }
+
+  // De-duplicate so a repeated id is neither processed nor counted twice.
+  const ids = [...new Set<string>(business_ids)];
 
   try {
     if (action === 'update_status') {
@@ -260,23 +280,25 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
         res.status(400).json({ error: `params.contact_status must be a valid contact status` });
         return;
       }
-      await db.query(
+      // Report rowCount (leads that actually exist) rather than the number of
+      // ids sent, so stale or deleted ids do not inflate the message.
+      const result = await db.query(
         'UPDATE businesses SET contact_status = $1 WHERE id = ANY($2)',
-        [contact_status, business_ids]
+        [contact_status, ids]
       );
-      res.json({ success: true, message: `Updated contact status to "${contact_status}" for ${business_ids.length} leads` });
+      res.json({ success: true, message: `Updated contact status to "${contact_status}" for ${result.rowCount ?? 0} leads` });
     } else if (action === 'approve') {
-      await db.query(
+      const result = await db.query(
         "UPDATE businesses SET approval_status = 'approved' WHERE id = ANY($1)",
-        [business_ids]
+        [ids]
       );
-      res.json({ success: true, message: `Approved ${business_ids.length} leads for outreach` });
+      res.json({ success: true, message: `Approved ${result.rowCount ?? 0} leads for outreach` });
     } else if (action === 'reject') {
-      await db.query(
+      const result = await db.query(
         "UPDATE businesses SET approval_status = 'rejected' WHERE id = ANY($1)",
-        [business_ids]
+        [ids]
       );
-      res.json({ success: true, message: `Rejected ${business_ids.length} leads` });
+      res.json({ success: true, message: `Rejected ${result.rowCount ?? 0} leads` });
     } else if (action === 'enroll_sequence') {
       const { sequence_id, enrolled_by } = params;
       if (!isUuid(sequence_id)) {
@@ -309,8 +331,7 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
       let skippedCount = 0;
       const errors: string[] = [];
 
-      // De-duplicate ids so a repeated id in the payload cannot enroll twice.
-      for (const bizId of new Set<string>(business_ids)) {
+      for (const bizId of ids) {
         try {
           // Skip leads already active in this sequence; enrolling them again
           // would make the worker send every step twice.
@@ -335,7 +356,7 @@ app.post('/api/v1/leads/bulk-action', async (req: Request, res: Response): Promi
 
       res.json({
         success: true,
-        message: `Successfully enrolled ${enrolledCount} of ${business_ids.length} leads in sequence` +
+        message: `Successfully enrolled ${enrolledCount} of ${ids.length} leads in sequence` +
           (skippedCount > 0 ? ` (${skippedCount} already enrolled)` : ''),
         errors: errors.length > 0 ? errors : undefined
       });
@@ -362,6 +383,10 @@ app.post('/api/v1/leads/:id/notes', async (req: Request, res: Response): Promise
   }
   if (typeof note !== 'string' || note.trim() === '') {
     res.status(400).json({ error: 'note content is required' });
+    return;
+  }
+  if (note.trim().length > MAX_NOTE_LENGTH) {
+    res.status(400).json({ error: `note must be at most ${MAX_NOTE_LENGTH} characters` });
     return;
   }
   if (author_id !== undefined && author_id !== null && !isUuid(author_id)) {
@@ -402,6 +427,13 @@ app.post('/api/v1/scrape', async (req: Request, res: Response): Promise<void> =>
 
   if (typeof query !== 'string' || query.trim() === '' || latitude === undefined || longitude === undefined) {
     res.status(400).json({ error: 'query, latitude, and longitude are required' });
+    return;
+  }
+
+  if (toOsmTagValue(query) === null) {
+    res.status(400).json({
+      error: `query must contain letters or digits and be at most ${MAX_OSM_TAG_LENGTH} characters (e.g. "bakery")`,
+    });
     return;
   }
 
@@ -500,31 +532,30 @@ app.get('/api/v1/outreach/templates', async (req: Request, res: Response): Promi
  */
 app.get('/api/v1/outreach/enrollments', async (req: Request, res: Response): Promise<void> => {
   try {
+    // One LATERAL lookup fetches both fields of the latest message instead of
+    // two correlated subqueries that each scanned outreach_messages.
     const enrollments = await db.query(`
-      SELECT 
-        e.id, 
-        e.current_step, 
+      SELECT
+        e.id,
+        e.current_step,
         e.is_paused,
-        e.enrolled_at, 
+        e.enrolled_at,
         e.completed_at,
-        b.name as business_name, 
-        b.category as business_category,
-        s.name as sequence_name,
-        (
-          SELECT m.sent_at 
-          FROM outreach_messages m 
-          WHERE m.enrollment_id = e.id 
-          ORDER BY m.sent_at DESC LIMIT 1
-        ) as last_sent_at,
-        (
-          SELECT m.status 
-          FROM outreach_messages m 
-          WHERE m.enrollment_id = e.id 
-          ORDER BY m.sent_at DESC LIMIT 1
-        ) as last_status
+        b.name AS business_name,
+        b.category AS business_category,
+        s.name AS sequence_name,
+        last_msg.sent_at AS last_sent_at,
+        last_msg.status AS last_status
       FROM outreach_enrollments e
       JOIN businesses b ON e.business_id = b.id
       JOIN outreach_sequences s ON e.sequence_id = s.id
+      LEFT JOIN LATERAL (
+        SELECT m.sent_at, m.status
+        FROM outreach_messages m
+        WHERE m.enrollment_id = e.id
+        ORDER BY m.sent_at DESC
+        LIMIT 1
+      ) last_msg ON true
       ORDER BY e.enrolled_at DESC
     `);
     res.json(enrollments.rows);

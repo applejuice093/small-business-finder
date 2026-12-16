@@ -69,6 +69,12 @@ export function parseLongitude(value: unknown): number | null {
   return n !== null && n >= -180 && n <= 180 ? n : null;
 }
 
+/** Most leads a single bulk action may touch, to keep requests bounded. */
+export const MAX_BULK_IDS = 500;
+
+/** Longest note (in characters) accepted by POST /leads/:id/notes. */
+export const MAX_NOTE_LENGTH = 5000;
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** True when the value is a canonical UUID string (any version). */
@@ -120,4 +126,26 @@ export function parseBooleanParam(value: unknown): boolean | null | undefined {
   if (['true', '1', 'yes'].includes(normalized)) return true;
   if (['false', '0', 'no'].includes(normalized)) return false;
   return null;
+}
+
+/** Columns the leads list can be sorted by (`distance` needs ref_lat/ref_lng). */
+export const LEAD_SORT_FIELDS = ['opportunity_score', 'review_count', 'distance', 'created_at'] as const;
+export type LeadSortField = (typeof LEAD_SORT_FIELDS)[number];
+
+/**
+ * Parses the `sort_by` query param. Missing or blank values fall back to
+ * `fallback`; unknown values return null so the API can answer 400 instead
+ * of silently sorting by something the client did not ask for.
+ */
+export function parseLeadSortField(
+  value: unknown,
+  fallback: LeadSortField = 'opportunity_score'
+): LeadSortField | null {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return fallback;
+  return (LEAD_SORT_FIELDS as readonly string[]).includes(normalized)
+    ? (normalized as LeadSortField)
+    : null;
 }

@@ -3,6 +3,7 @@ import nodemailer from 'nodemailer';
 import twilio from 'twilio';
 import { renderTemplate } from './templates.js';
 import { parsePort } from '../lib/env.js';
+import { remainingWaitMs } from './schedule.js';
 
 interface SequenceStep {
   id: string;
@@ -49,6 +50,18 @@ async function getTransporter(): Promise<nodemailer.Transporter> {
   return cachedTransporter;
 }
 
+type TwilioClient = ReturnType<typeof twilio>;
+let cachedTwilio: { key: string; client: TwilioClient } | null = null;
+
+/** Reuses one Twilio client per credential pair instead of one per message. */
+function getTwilioClient(accountSid: string, authToken: string): TwilioClient {
+  const key = `${accountSid}:${authToken}`;
+  if (!cachedTwilio || cachedTwilio.key !== key) {
+    cachedTwilio = { key, client: twilio(accountSid, authToken) };
+  }
+  return cachedTwilio.client;
+}
+
 async function dispatchMessage(
   channel: 'email' | 'whatsapp' | 'sms',
   recipient: string,
@@ -92,7 +105,7 @@ async function dispatchMessage(
 
       if (accountSid && authToken) {
         console.log(`[Twilio Client] Sending real ${channel} message to ${recipient} via ${fromNumber}...`);
-        const client = twilio(accountSid, authToken);
+        const client = getTwilioClient(accountSid, authToken);
         const toVal = channel === 'whatsapp' && !recipient.startsWith('whatsapp:')
           ? `whatsapp:${recipient}`
           : recipient;
@@ -142,6 +155,7 @@ export async function processOutreachQueue(): Promise<void> {
         e.business_id,
         e.current_step,
         e.sequence_id,
+        e.enrolled_at,
         b.name AS business_name,
         b.category AS business_category,
         b.city AS business_city
@@ -187,23 +201,21 @@ export async function processOutreachQueue(): Promise<void> {
 
       const step: SequenceStep = stepQuery.rows[0];
 
-      // 3. Verify wait_days constraints. Check when the last message was sent for this enrollment.
+      // 3. Verify wait_days: the delay runs from the last message sent for
+      // this enrollment or, for the first step, from the enrollment itself.
       const lastMessageQuery = await db.query(`
         SELECT sent_at FROM outreach_messages
         WHERE enrollment_id = $1
         ORDER BY sent_at DESC LIMIT 1
       `, [enrollment.enrollment_id]);
 
-      const lastSentTime = lastMessageQuery.rows[0]?.sent_at 
-        ? new Date(lastMessageQuery.rows[0].sent_at).getTime()
-        : null;
-
-      const currentTime = Date.now();
-      const waitTimeMs = step.wait_days * 24 * 60 * 60 * 1000;
-
-      if (lastSentTime && (currentTime - lastSentTime < waitTimeMs)) {
-        // Wait period has not expired yet
-        const remainingHours = Math.ceil((waitTimeMs - (currentTime - lastSentTime)) / (1000 * 60 * 60));
+      const waitMs = remainingWaitMs(
+        step.wait_days,
+        lastMessageQuery.rows[0]?.sent_at ?? null,
+        enrollment.enrolled_at
+      );
+      if (waitMs > 0) {
+        const remainingHours = Math.ceil(waitMs / (1000 * 60 * 60));
         console.log(`[Outreach Worker] Enrollment ${enrollment.enrollment_id} step ${step.step_order} waiting. ${remainingHours} hours remaining.`);
         continue;
       }
