@@ -50,6 +50,18 @@ async function getTransporter(): Promise<nodemailer.Transporter> {
   return cachedTransporter;
 }
 
+type TwilioClient = ReturnType<typeof twilio>;
+let cachedTwilio: { key: string; client: TwilioClient } | null = null;
+
+/** Reuses one Twilio client per credential pair instead of one per message. */
+function getTwilioClient(accountSid: string, authToken: string): TwilioClient {
+  const key = `${accountSid}:${authToken}`;
+  if (!cachedTwilio || cachedTwilio.key !== key) {
+    cachedTwilio = { key, client: twilio(accountSid, authToken) };
+  }
+  return cachedTwilio.client;
+}
+
 async function dispatchMessage(
   channel: 'email' | 'whatsapp' | 'sms',
   recipient: string,
@@ -93,7 +105,7 @@ async function dispatchMessage(
 
       if (accountSid && authToken) {
         console.log(`[Twilio Client] Sending real ${channel} message to ${recipient} via ${fromNumber}...`);
-        const client = twilio(accountSid, authToken);
+        const client = getTwilioClient(accountSid, authToken);
         const toVal = channel === 'whatsapp' && !recipient.startsWith('whatsapp:')
           ? `whatsapp:${recipient}`
           : recipient;
