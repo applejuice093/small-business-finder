@@ -72,6 +72,9 @@ export function parseLongitude(value: unknown): number | null {
 /** Most leads a single bulk action may touch, to keep requests bounded. */
 export const MAX_BULK_IDS = 500;
 
+/** Longest note (in characters) accepted by POST /leads/:id/notes. */
+export const MAX_NOTE_LENGTH = 5000;
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** True when the value is a canonical UUID string (any version). */

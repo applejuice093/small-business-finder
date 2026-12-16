@@ -18,6 +18,7 @@ import {
   parseLeadSortField,
   LEAD_SORT_FIELDS,
   MAX_BULK_IDS,
+  MAX_NOTE_LENGTH,
 } from './lib/validation.js';
 import { parseCorsOrigins, parsePort } from './lib/env.js';
 
@@ -382,6 +383,10 @@ app.post('/api/v1/leads/:id/notes', async (req: Request, res: Response): Promise
   }
   if (typeof note !== 'string' || note.trim() === '') {
     res.status(400).json({ error: 'note content is required' });
+    return;
+  }
+  if (note.trim().length > MAX_NOTE_LENGTH) {
+    res.status(400).json({ error: `note must be at most ${MAX_NOTE_LENGTH} characters` });
     return;
   }
   if (author_id !== undefined && author_id !== null && !isUuid(author_id)) {
