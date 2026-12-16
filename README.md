@@ -204,6 +204,23 @@ Outreach templates support `{{ business_name }}`, `{{ category }}` and `{{ city 
 
 ---
 
+## ⚠️ Known Limitations
+
+- **Simulated review data for OSM leads.** OpenStreetMap has no review counts
+  or ratings, so the OSM connector currently fills `review_count` and
+  `review_rating` with random values based on the inferred business scale.
+  The Opportunity Score uses those fields, so treat scores for OSM leads as
+  illustrative until a real review source (e.g. the Google Places connector,
+  which is still mocked) is wired in.
+- **Approximate distances.** `distance_km` and `radius_meters` use the
+  Euclidean distance between `POINT`s in degrees times 111 km, which
+  overestimates east-west distances away from the equator.
+- **Failed sends still advance the sequence.** A step whose dispatch fails
+  (or that has no usable contact) is logged with `status = 'failed'` and the
+  enrollment moves on, so one bad address cannot block the queue.
+
+---
+
 ## ⚖️ Legal & Compliance Guide
 
 Before running campaigns, ensure compliance with these frameworks:
