@@ -12,6 +12,7 @@ import {
   MAX_PAGE_SIZE,
   escapeLikePattern,
   parseBooleanParam,
+  parseLeadSortField,
 } from '../src/lib/validation.js';
 
 test('parseSortOrder accepts asc/desc case-insensitively', () => {
@@ -91,4 +92,16 @@ test('parseBooleanParam distinguishes absent, valid and invalid flags', () => {
   assert.equal(parseBooleanParam(''), null);
   assert.equal(parseBooleanParam('maybe'), null);
   assert.equal(parseBooleanParam(['true']), null);
+});
+
+test('parseLeadSortField whitelists sort columns', () => {
+  assert.equal(parseLeadSortField('review_count'), 'review_count');
+  assert.equal(parseLeadSortField(' Distance '), 'distance');
+  assert.equal(parseLeadSortField('created_at'), 'created_at');
+  assert.equal(parseLeadSortField(undefined), 'opportunity_score');
+  assert.equal(parseLeadSortField(''), 'opportunity_score');
+  assert.equal(parseLeadSortField(undefined, 'created_at'), 'created_at');
+  assert.equal(parseLeadSortField('name; DROP TABLE businesses'), null);
+  assert.equal(parseLeadSortField('rating'), null);
+  assert.equal(parseLeadSortField(['review_count']), null);
 });
